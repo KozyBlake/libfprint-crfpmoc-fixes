@@ -10,6 +10,13 @@ Without them, on my machine the reader either fails to open, never starts
 enrolling, crashes fprintd on the first touch, or forgets every fingerprint
 after a reboot. With them, enrolling, unlocking and reboots all work.
 
+> **Credit where it's due:** I found and fixed these on my own machine, but other
+> people found the same bugs first and have posted fixes for them in the
+> [crfpmoc merge request, libfprint!512](https://gitlab.freedesktop.org/libfprint/libfprint/-/merge_requests/512).
+> That thread also has a larger nine-commit series that fixes more than this repo
+> does. This repo is a tested Arch package for one more board (DRAGONAIR) while
+> the driver is in review; my test report is in the thread too.
+
 ## Tested on
 
 | | |
@@ -98,8 +105,10 @@ On other distros, apply the four patches in order to the branch at
 
 ## Status
 
-These are offered to the crfpmoc branch upstream. If they get merged, use the
-AUR package or upstream libfprint instead of this repo.
+The crfpmoc driver is still in review upstream, and fixes for these bugs are
+being collected in [libfprint!512](https://gitlab.freedesktop.org/libfprint/libfprint/-/merge_requests/512).
+Once they land there, use the AUR package or upstream libfprint instead of this
+repo.
 
 ## How this was made
 
