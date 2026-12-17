@@ -1,0 +1,133 @@
+From d3c498096aa85a860eae8623f935e7ca61559d99 Mon Sep 17 00:00:00 2001
+From: KozyBlake <thatonelinuxfan@gmail.com>
+Date: Thu, 17 Dec 2026 16:14:05 -0500
+Subject: [PATCH 4/4] crfpmoc: Persist the template encryption seed and context
+
+Templates are stored by fprintd and uploaded to the FPMCU, which can
+only decrypt them with the seed and user context they were enrolled
+under. Since the seed and context are randomised on every open, prints
+stopped matching as soon as fprintd restarted (it exits when idle) or
+the machine rebooted, and every verify failed with "command failed:
+UNAVAILABLE".
+
+Generate the values once and keep them in fprintd's state directory
+(/var/lib/fprint/.crfpmoc-keys, mode 0600), the only location its
+systemd unit can write. Emulation mode still uses the fixed test values.
+---
+ libfprint/drivers/crfpmoc/crfpmoc.c | 62 +++++++++++++++++++++++++++--
+ libfprint/drivers/crfpmoc/crfpmoc.h |  6 +++
+ 2 files changed, 64 insertions(+), 4 deletions(-)
+
+diff --git a/libfprint/drivers/crfpmoc/crfpmoc.c b/libfprint/drivers/crfpmoc/crfpmoc.c
+index 8a10869..50b7c25 100644
+--- a/libfprint/drivers/crfpmoc/crfpmoc.c
++++ b/libfprint/drivers/crfpmoc/crfpmoc.c
+@@ -23,6 +23,8 @@
+ 
+ #define FP_COMPONENT "crfpmoc"
+ 
++#include <string.h>
++
+ #include <glib-unix.h>
+ #include <gio/gunixinputstream.h>
+ 
+@@ -1028,9 +1030,59 @@ crfpmoc_open_ssm_done (FpiSsm *ssm, FpDevice *device, GError *error)
+   fpi_device_open_complete (device, error);
+ }
+ 
+-/* Initialise the per-session encryption seed and user context. In emulation
+- * mode fixed test values are used so the recorded ioctl replay stays
+- * deterministic; on real hardware random values are generated.
++/* Load the persisted seed and context. Returns FALSE when the file is missing
++ * or malformed. */
++static gboolean
++crfpmoc_load_keys (FpiDeviceCrfpMoc *self)
++{
++  g_autoptr(GError) error = NULL;
++  g_autofree gchar *contents = NULL;
++  gsize length = 0;
++
++  if (!g_file_get_contents (CRFPMOC_KEYS_PATH, &contents, &length, &error))
++    {
++      if (!g_error_matches (error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
++        fp_warn ("Could not read %s: %s", CRFPMOC_KEYS_PATH, error->message);
++      return FALSE;
++    }
++
++  if (length != sizeof (self->seed) + sizeof (self->context))
++    {
++      fp_warn ("Ignoring %s: unexpected size %" G_GSIZE_FORMAT, CRFPMOC_KEYS_PATH, length);
++      explicit_bzero (contents, length);
++      return FALSE;
++    }
++
++  memcpy (self->seed, contents, sizeof (self->seed));
++  memcpy (self->context, contents + sizeof (self->seed), sizeof (self->context));
++  explicit_bzero (contents, length);
++  return TRUE;
++}
++
++/* Persist the seed and context, readable by root only. */
++static void
++crfpmoc_save_keys (FpiDeviceCrfpMoc *self)
++{
++  g_autoptr(GError) error = NULL;
++  guint8 contents[sizeof (self->seed) + sizeof (self->context)];
++
++  memcpy (contents, self->seed, sizeof (self->seed));
++  memcpy (contents + sizeof (self->seed), self->context, sizeof (self->context));
++
++  if (!g_file_set_contents_full (CRFPMOC_KEYS_PATH, (const gchar *) contents,
++                                 sizeof (contents),
++                                 G_FILE_SET_CONTENTS_CONSISTENT, 0600, &error))
++    fp_warn ("Could not save %s, enrolled prints will not survive a restart: %s",
++             CRFPMOC_KEYS_PATH, error->message);
++
++  explicit_bzero (contents, sizeof (contents));
++}
++
++/* Initialise the encryption seed and user context. In emulation mode fixed
++ * test values are used so the recorded ioctl replay stays deterministic. On
++ * real hardware the values are generated once and persisted, because templates
++ * stored on disk can only be decrypted with the seed and context they were
++ * enrolled under.
+  */
+ static void
+ crfpmoc_init_keys (FpiDeviceCrfpMoc *self)
+@@ -1045,13 +1097,15 @@ crfpmoc_init_keys (FpiDeviceCrfpMoc *self)
+       memcpy (self->seed, CRFPMOC_DEFAULT_SEED, sizeof (self->seed));
+       memcpy (self->context, CRFPMOC_DEFAULT_CONTEXT, sizeof (self->context));
+     }
+-  else
++  else if (!crfpmoc_load_keys (self))
+     {
+       for (size_t i = 0; i < sizeof (self->seed); i++)
+         self->seed[i] = (guint8) g_random_int_range (0, 256);
+ 
+       for (size_t i = 0; i < sizeof (self->context); i++)
+         self->context[i] = (guint8) g_random_int_range (0, 256);
++
++      crfpmoc_save_keys (self);
+     }
+ }
+ 
+diff --git a/libfprint/drivers/crfpmoc/crfpmoc.h b/libfprint/drivers/crfpmoc/crfpmoc.h
+index d4c7dca..70239d1 100644
+--- a/libfprint/drivers/crfpmoc/crfpmoc.h
++++ b/libfprint/drivers/crfpmoc/crfpmoc.h
+@@ -96,6 +96,12 @@ G_DECLARE_FINAL_TYPE (FpiDeviceCrfpMoc, fpi_device_crfpmoc, FPI, DEVICE_CRFPMOC,
+ #define CRFPMOC_DEFAULT_SEED "seedseedseedseedseedseedseedseed"
+ #define CRFPMOC_DEFAULT_CONTEXT "ctxctxctxctxctxctxctxctxctxctxct"
+ 
++/* Seed and context persisted across sessions so stored templates stay decryptable.
++ * Lives in fprintd's state directory, the only path its systemd unit may write. */
++#ifndef CRFPMOC_KEYS_PATH
++#define CRFPMOC_KEYS_PATH "/var/lib/fprint/.crfpmoc-keys"
++#endif
++
+ /* constants defining the 'offset' field which also contains the frame index */
+ #define CRFPMOC_FP_FRAME_INDEX_SHIFT 28
+ /* Frame buffer where the captured image is stored */
+-- 
+2.56.1
+
